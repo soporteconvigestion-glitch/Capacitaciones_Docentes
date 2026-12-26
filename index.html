@@ -2151,7 +2151,7 @@
     function readTriviaQuestionAloud() {
       if (!activeDeck) return;
       const q = activeDeck.questions[trIndex];
-      if (q) speakText(q.prompt);
+      if (q) speakText((q.context ? q.context + ". " : "") + q.prompt);
     }
 
     let trMatchShuffledRight = [];
@@ -2308,6 +2308,7 @@
           </div>
           <span class="muted" style="font-size:0.8rem;">Valor: ${q.points} pts · Ensayo y error activo</span>
         </div>
+        ${q.context ? `<div style="margin:0.45rem 0 0.7rem; padding:0.78rem 0.95rem; border-radius:11px; background:var(--bg); border-left:4px solid var(--gold); border-top:1px solid var(--border); border-right:1px solid var(--border); border-bottom:1px solid var(--border); font-size:0.86rem; color:var(--muted);"><strong style="color:var(--gold); display:block; font-size:0.76rem; margin-bottom:0.2rem; text-transform:uppercase; letter-spacing:0.03em;">📋 Contexto / Encabezado</strong>${escapeHtml(q.context)}</div>` : ''}
         <h3 style="margin:0.35rem 0 0.85rem; font-size:1.06rem;">${q.prompt}</h3>
         <div>${optionsHtml}</div>
         <div id="tr-fb-area"></div>
@@ -3484,6 +3485,7 @@ Art. 38 (Seguridad y Evacuación PISE): Durante un sismo se mantiene resguardo i
       });
 
       // 1) Try remote Gemini proxy if GAS URL is configured
+      let geminiFailReason = '';
       if (app.apiUrl) {
         try {
           const res = await fetch(app.apiUrl, {
@@ -3500,43 +3502,91 @@ Art. 38 (Seguridad y Evacuación PISE): Durante un sismo se mantiene resguardo i
             })
           });
           const data = await res.json();
-          if (data && data.ok && data.trivia && Array.isArray(data.trivia.questions)) {
+          if (data && data.ok && data.trivia && Array.isArray(data.trivia.questions) && data.trivia.questions.length) {
             studioDraft = {
               id: 'studio_' + Date.now(),
               deckTitle: data.trivia.deckTitle || `Evaluación: ${title}`,
               sourceName: data.trivia.sourceName || `${title} (IA Gemini)`,
-              desc: `Cuestionario revisado (${data.trivia.questions.length} ítems · ${audience}).`,
+              desc: `Cuestionario generado con Gemini (${data.trivia.questions.length} ítems · ${audience}).`,
               questions: data.trivia.questions
             };
-            statusEl.textContent = `✅ Borrador generado con Gemini (${studioDraft.questions.length} preguntas). Revisa y edita antes de publicar.`;
+            statusEl.textContent = `✅ Borrador generado con IA Gemini (${studioDraft.questions.length} preguntas con contexto y distractores plausibles). Revisa y edita antes de publicar.`;
             renderStudioEditor();
             playTone('ok');
             return;
+          } else {
+            geminiFailReason = (data && data.error) ? data.error : 'Apps Script no devolvió preguntas (verifica Nueva Implementación y GEMINI_API_KEY)';
           }
-        } catch (_) {}
+        } catch (err) {
+          geminiFailReason = err.message || 'sin conexión con Apps Script';
+        }
       }
 
-      // 2) Smart local text-based generator (extracts real clauses/articles from pasted/uploaded text)
-      const clauses = text
-        .split(/\n+/)
-        .map(l => l.trim())
-        .filter(l => l.length > 22);
+      // 2) Smart local normative filter & generator (ignores cover pages, RUT, addresses, ALL-CAPS headers)
+      function extractSubstantiveClauses(raw) {
+        const metaRe = /(\b\d{1,2}\.\d{3}\.\d{3}-[\dkK]\b|direcci[oó]n\s*:|poblaci[oó]n\b|sostenedor|director[a]?\s*:|versi[oó]n\s*20\d\d|resumen\s+simplificado|colegio\s+nuestra|tel[eé]fono|www\.|http|@|[íi]ndice\b|p[aá]gina\s*\d+\s*de\s*\d+)/i;
+        const normRe = /(deber[aá]|debe|proh[ií]be|obligaci[oó]n|derecho|plazo|horas?|d[ií]as?|protocolo|denuncia|sanci[oó]n|amonestaci[oó]n|licencia|permiso|seguridad|acoso|jornada|asistencia|atraso|trabajador|funcionario|empleador|estudiante|apoderado|contrato|remuneraci[oó]n|higiene|resguardo|confidencial|mediaci[oó]n|falta|medida|accidente|evacuaci[oó]n)/i;
 
-      const safeClauses = clauses.length ? clauses : [
-        `Art. 1: El documento ${title} establece el enfoque formativo y el debido proceso ante cualquier conflicto.`,
-        `Art. 2: Todo funcionario y estudiante debe respetar el conducto regular y dejar registro oportuno.`,
-        `Art. 3: Las medidas de resguardo inmediato priorizan la dignidad, seguridad y confidencialidad de las personas.`
+        // Split by lines and sentences, filter out cover/metadata
+        const rawLines = raw.replace(/\r/g, '').split(/\n+/).map(s => s.trim()).filter(Boolean);
+        const candidates = [];
+        for (const ln of rawLines) {
+          if (ln.length < 45) continue;
+          if (metaRe.test(ln)) continue;
+          // Skip lines that are mostly UPPERCASE (titles/cover headings)
+          const letters = ln.replace(/[^a-zA-ZáéíóúñÁÉÍÓÚÑ]/g, '');
+          const uppers = letters.replace(/[^A-ZÁÉÍÓÚÑ]/g, '');
+          if (letters.length > 0 && (uppers.length / letters.length) > 0.65) continue;
+          const score = (normRe.test(ln) ? 3 : 0) + (/^(Art\.?|Artículo|Capítulo|Título|Sección|\d+[\.\)])/i.test(ln) ? 2 : 0) + (ln.length > 80 ? 1 : 0);
+          candidates.push({ text: ln, score });
+        }
+        candidates.sort((a, b) => b.score - a.score);
+        return candidates.map(c => c.text);
+      }
+
+      const substantive = extractSubstantiveClauses(text);
+      const safeClauses = substantive.length ? substantive : [
+        `Art. 1: El documento ${title} establece obligaciones, derechos y el conducto regular ante incidencias.`,
+        `Art. 2: Toda denuncia o reporte formal requiere registro oportuno, confidencialidad y medidas de resguardo.`,
+        `Art. 3: Los plazos y procedimientos definidos en ${title} son de aplicación obligatoria para la comunidad.`
+      ];
+
+      function buildTopicFromClause(clause) {
+        const topics = [
+          { re: /(acoso|karin|hostigamiento|violencia)/i, label: 'prevención y procedimiento frente al acoso o violencia' },
+          { re: /(jornada|horario|asistencia|atraso|permiso)/i, label: 'jornada, asistencia y permisos institucionales' },
+          { re: /(accidente|seguridad|evacuaci[oó]n|pise|higiene|riesgo)/i, label: 'seguridad, higiene y prevención de riesgos' },
+          { re: /(licencia|salud|enfermedad|m[eé]dic)/i, label: 'licencias médicas y resguardo de salud' },
+          { re: /(sanci[oó]n|amonestaci[oó]n|multa|falta|disciplin)/i, label: 'medidas disciplinarias y debido proceso' },
+          { re: /(convivencia|mediaci[oó]n|conflicto|respeto|ciber)/i, label: 'convivencia escolar y resolución de conflictos' },
+          { re: /(mochila|revisi[oó]n|arma|21\.827)/i, label: 'resguardo preventivo y revisión de pertenencias' },
+          { re: /(vulneraci[oó]n|denuncia|24\s*horas|derechos)/i, label: 'protección de derechos y deber de denuncia' }
+        ];
+        for (const t of topics) { if (t.re.test(clause)) return t.label; }
+        return 'aplicación normativa y procedimientos internos';
+      }
+
+      const plausibleDistractors = [
+        'Requiere autorización previa por escrito de la inspección externa antes de iniciar cualquier registro interno.',
+        'Se aplica únicamente cuando existe reincidencia documentada en tres o más ocasiones durante el semestre.',
+        'Debe resolverse de manera reservada entre las partes involucradas en un plazo máximo de 15 días hábiles sin levantar acta.',
+        'Corresponde derivarlo directamente al consejo general para votación antes de adoptar medidas de resguardo.'
       ];
 
       const questions = [];
       for (let i = 0; i < count; i++) {
         const fmt = expandedTypes[i % expandedTypes.length];
         const clause = safeClauses[i % safeClauses.length];
-        const artMatch = clause.match(/^(Art\.?\s*\d+[^:]*|Sección\s*[\d\.]+[^:]*)/i);
-        const cite = artMatch ? `${artMatch[1].trim()} — ${title}` : `Sección ${i + 1} — ${title}`;
-        const cleanBody = clause.replace(/^[^:]+:\s*/, '').trim();
+        const artMatch = clause.match(/^(Art\.?\s*\d+[^:]*|Artículo\s*\d+[^:]*|Sección\s*[\d\.]+[^:]*)/i);
+        const cite = artMatch ? `${artMatch[1].trim()} — ${title}` : `Disposición normativa — ${title}`;
+        const cleanBody = clause.replace(/^[^:]{1,45}:\s*/, '').trim();
+        const topicLabel = buildTopicFromClause(cleanBody);
         const isCase = style === 'case' || (style === 'mixed' && i % 2 === 1);
         const cat = isCase ? 'Caso Práctico' : 'Literal';
+
+        const contextHeader = isCase
+          ? `Situación en evaluación (${audience}): En el ámbito de ${topicLabel}, surge una consulta operativa sobre cómo proceder correctamente conforme al documento "${title}".`
+          : `Ámbito normativo: Disposiciones vigentes sobre ${topicLabel} contenidas en "${title}".`;
 
         if (fmt === 'multiple') {
           questions.push({
@@ -3544,37 +3594,39 @@ Art. 38 (Seguridad y Evacuación PISE): Durante un sismo se mantiene resguardo i
             format: 'multiple',
             category: cat,
             points: 100,
+            context: contextHeader,
             prompt: isCase
-              ? `Caso práctico (${audience}): Frente a una situación regulada por ${cite}, ¿cuál es la acción correcta según el documento?`
-              : `Según lo establecido literalmente en ${cite}, ¿cuál afirmación es correcta?`,
+              ? `Según el criterio vigente de "${title}", ¿qué disposición corresponde aplicar en esta materia?`
+              : `¿Cuál de las siguientes afirmaciones refleja con exactitud lo dispuesto en ${cite}?`,
             options: [
-              cleanBody,
-              'Aplicar una sanción inmediata sin escuchar a los involucrados ni registrar el hecho.',
-              'Postergar el procedimiento hasta fin de año sin informar a los responsables.',
-              'Improvisar una medida fuera del conducto regular del establecimiento.'
+              cleanBody.slice(0, 175),
+              plausibleDistractors[i % plausibleDistractors.length],
+              plausibleDistractors[(i + 1) % plausibleDistractors.length],
+              plausibleDistractors[(i + 2) % plausibleDistractors.length]
             ],
             correctIndex: 0,
-            fbPos: `¡Excelente! Aplicaste con fidelidad la norma de ${cite}.`,
-            fbNeg: `Revisa el texto fuente: "${cleanBody}". Nunca corresponde improvisar ni omitir el debido proceso.`,
+            fbPos: `¡Excelente! Identificaste con precisión la disposición vigente en ${cite}.`,
+            fbNeg: `Revisa la norma exacta del documento: "${cleanBody.slice(0, 180)}".`,
             citation: cite
           });
         } else if (fmt === 'multi') {
-          const clause2 = safeClauses[(i + 1) % safeClauses.length].replace(/^[^:]+:\s*/, '').trim();
+          const clause2 = safeClauses[(i + 1) % safeClauses.length].replace(/^[^:]{1,45}:\s*/, '').trim();
           questions.push({
             id: 'sq_' + Date.now() + '_' + i,
             format: 'multi',
             category: cat,
             points: 120,
-            prompt: `Multiacierto (${cat}): Selecciona las 2 disposiciones que SÍ corresponden a "${title}":`,
+            context: contextHeader,
+            prompt: `Selecciona las 2 disposiciones que corresponden exactamente al marco normativo de "${title}":`,
             need: 2,
             options: [
-              { t: cleanBody.slice(0, 120), ok: true },
-              { t: clause2.slice(0, 120), ok: true },
-              { t: 'Omitir el registro escrito para resolver el conflicto de forma informal.', ok: false },
-              { t: 'Exponer públicamente los nombres de los involucrados como medida ejemplificadora.', ok: false }
+              { t: cleanBody.slice(0, 145), ok: true },
+              { t: clause2.slice(0, 145), ok: true },
+              { t: plausibleDistractors[i % plausibleDistractors.length], ok: false },
+              { t: plausibleDistractors[(i + 2) % plausibleDistractors.length], ok: false }
             ],
-            fbPos: '¡Muy bien! Identificaste las dos disposiciones vigentes del documento.',
-            fbNeg: 'Recuerda descartar prácticas que vulneren la confidencialidad o el debido proceso.',
+            fbPos: '¡Muy bien! Distinguiste correctamente las dos disposiciones vigentes del reglamento.',
+            fbNeg: 'Contrasta cuidadosamente los plazos, responsables y requisitos establecidos en el documento.',
             citation: cite
           });
         } else if (fmt === 'boolean') {
@@ -3584,13 +3636,14 @@ Art. 38 (Seguridad y Evacuación PISE): Durante un sismo se mantiene resguardo i
             format: 'boolean',
             category: cat,
             points: 100,
+            context: contextHeader,
             prompt: isFalseStmt
-              ? `De acuerdo con ${cite}, es correcto omitir este procedimiento si el involucrado es conocido de la comunidad: "${cleanBody.slice(0, 105)}".`
-              : `De acuerdo con ${cite}, el documento establece que: "${cleanBody.slice(0, 130)}".`,
+              ? `En materia de ${topicLabel}, el reglamento dispone que el procedimiento solo es exigible tras tres reiteraciones formales y previa votación del consejo.`
+              : `En materia de ${topicLabel}, el reglamento establece que: "${cleanBody.slice(0, 150)}".`,
             options: ['Verdadero', 'Falso'],
             correctIndex: isFalseStmt ? 1 : 0,
-            fbPos: '¡Correcto! Evaluaste adecuadamente la validez normativa del enunciado.',
-            fbNeg: `Atención: la norma exacta señala: "${cleanBody}".`,
+            fbPos: '¡Correcto! Evaluaste adecuadamente la exactitud normativa de la afirmación.',
+            fbNeg: `Atención: la disposición real del documento indica: "${cleanBody.slice(0, 170)}".`,
             citation: cite
           });
         } else if (fmt === 'excluded') {
@@ -3599,59 +3652,64 @@ Art. 38 (Seguridad y Evacuación PISE): Durante un sismo se mantiene resguardo i
             format: 'excluded',
             category: cat,
             points: 110,
-            prompt: `Término excluido (${cite}): ¿Cuál de los siguientes elementos NO corresponde a la aplicación correcta de esta norma?`,
+            context: contextHeader,
+            prompt: `Término excluido: En el procedimiento de ${topicLabel}, ¿cuál de los siguientes criterios NO forma parte del debido proceso normativo?`,
             options: [
-              'Resguardo de la dignidad y debido proceso',
-              'Aplicación del conducto regular y registro formal',
-              'Sanción arbitraria sin derecho a defensa ni respaldo normativo',
-              'Comunicación oportuna y enfoque formativo'
+              'Resguardo de confidencialidad y trato digno',
+              'Registro documentado de actuaciones y plazos',
+              'Aplicación de sanción definitiva sin audiencia previa',
+              'Comunicación formal por conducto regular'
             ],
             correctIndex: 2,
-            fbPos: '¡Exacto! Las sanciones arbitrarias sin debido proceso quedan excluidas de toda normativa escolar y laboral.',
-            fbNeg: 'El término excluido es la medida arbitraria sin defensa; las demás son pilares del reglamento.',
+            fbPos: '¡Exacto! Ninguna sanción definitiva puede aplicarse sin respetar el derecho a ser oído y el debido proceso.',
+            fbNeg: 'El término excluido es sancionar sin audiencia previa; las demás opciones sí integran el debido proceso.',
             citation: cite
           });
         } else if (fmt === 'fill_bank') {
-          const words = cleanBody.split(/\s+/).filter(w => w.replace(/[^a-zA-ZáéíóúñÁÉÍÓÚÑ0-9]/g, '').length >= 6);
+          const words = cleanBody.split(/\s+/).filter(w => w.replace(/[^a-zA-ZáéíóúñÁÉÍÓÚÑ0-9]/g, '').length >= 7);
           const w1 = (words[0] || 'resguardo').replace(/[.,;:()"]/g, '');
           const w2 = (words[words.length - 1] || 'confidencialidad').replace(/[.,;:()"]/g, '');
           const safeW2 = w2.toLowerCase() === w1.toLowerCase() ? 'procedimiento' : w2;
-          let tpl = cleanBody;
-          if (tpl.includes(w1) && tpl.includes(safeW2)) {
+          let tpl = cleanBody.slice(0, 190);
+          let ans = [w1, safeW2];
+          if (tpl.includes(w1) && tpl.includes(safeW2) && w1 !== safeW2) {
             tpl = tpl.replace(w1, '___').replace(safeW2, '___');
           } else {
-            tpl = `Según ${cite}, toda intervención debe asegurar el ___ oportuno y respetar el ___ institucional.`;
+            tpl = `En materia de ${topicLabel}, el procedimiento institucional exige ___ oportuno y respeto estricto al ___ vigente.`;
+            ans = ['resguardo', 'conducto regular'];
           }
           questions.push({
             id: 'sq_' + Date.now() + '_' + i,
             format: 'fill_bank',
             category: cat,
             points: 120,
-            prompt: `Completa la norma de ${cite} usando las fichas del banco:`,
+            context: `Ámbito: ${topicLabel} (${title}). Completa los términos exactos sin guiarte por aproximaciones.`,
+            prompt: `Completa la norma seleccionando las fichas correctas del banco:`,
             template: tpl,
-            answers: tpl.includes('toda intervención debe asegurar') ? ['resguardo', 'conducto regular'] : [w1, safeW2],
-            distractors: ['castigo inmediato', 'archivo informal'],
-            fbPos: '¡Excelente! Completaste con exactitud los conceptos clave del artículo.',
-            fbNeg: `Revisa la redacción del documento: "${cleanBody}".`,
+            answers: ans,
+            distractors: ['plazo anual', 'acuerdo verbal'],
+            fbPos: '¡Excelente! Completaste con exactitud los términos clave de la norma.',
+            fbNeg: `Revisa la redacción oficial: "${cleanBody.slice(0, 180)}".`,
             citation: cite
           });
         } else if (fmt === 'match') {
-          const cA = safeClauses[0].split(':');
-          const cB = safeClauses[Math.min(1, safeClauses.length - 1)].split(':');
-          const cC = safeClauses[Math.min(2, safeClauses.length - 1)].split(':');
+          const cA = safeClauses[0];
+          const cB = safeClauses[Math.min(1, safeClauses.length - 1)];
+          const cC = safeClauses[Math.min(2, safeClauses.length - 1)];
           questions.push({
             id: 'sq_' + Date.now() + '_' + i,
             format: 'match',
             category: cat,
             points: 130,
-            prompt: `Relaciona cada artículo o principio de "${title}" con su medida correspondiente:`,
+            context: `Matriz de aplicación normativa de "${title}". Asocia cada ámbito con la disposición que le corresponde.`,
+            prompt: `Relaciona cada ámbito normativo con la medida establecida en el documento:`,
             pairs: [
-              { left: (cA[0] || 'Principio 1').trim().slice(0, 42), right: (cA[1] || cA[0]).trim().slice(0, 75) },
-              { left: (cB[0] || 'Principio 2').trim().slice(0, 42), right: (cB[1] || cB[0]).trim().slice(0, 75) },
-              { left: (cC[0] || 'Principio 3').trim().slice(0, 42), right: (cC[1] || cC[0]).trim().slice(0, 75) }
+              { left: `Ámbito 1: ${buildTopicFromClause(cA)}`, right: cA.replace(/^[^:]{1,40}:\s*/, '').slice(0, 82) },
+              { left: `Ámbito 2: ${buildTopicFromClause(cB)}`, right: cB.replace(/^[^:]{1,40}:\s*/, '').slice(0, 82) },
+              { left: `Ámbito 3: ${buildTopicFromClause(cC)}`, right: cC.replace(/^[^:]{1,40}:\s*/, '').slice(0, 82) }
             ],
-            fbPos: '¡Perfecto! Vinculaste correctamente cada norma con su aplicación concreta.',
-            fbNeg: 'Revisa los artículos del texto fuente para asociar cada principio con su acción exacta.',
+            fbPos: '¡Perfecto! Relacionaste correctamente cada ámbito con su disposición exacta.',
+            fbNeg: 'Revisa los artículos del documento para asociar cada ámbito con su procedimiento correcto.',
             citation: cite
           });
         }
@@ -3665,7 +3723,7 @@ Art. 38 (Seguridad y Evacuación PISE): Durante un sismo se mantiene resguardo i
         questions
       };
 
-      statusEl.textContent = `✅ Borrador generado (${questions.length} preguntas). Ahora puedes revisar, editar, reordenar o agregar ítems antes de publicar.`;
+      statusEl.textContent = geminiFailReason ? `⚠️ Gemini no respondió (${geminiFailReason}). Se generó borrador con el motor local filtrado (portadas excluidas). Revisa y edita antes de publicar.` : `✅ Borrador generado (${questions.length} preguntas con contexto y filtro anti-portada). Revisa y edita antes de publicar.`;
       renderStudioEditor();
       playTone('ok');
     }
@@ -3758,6 +3816,11 @@ Art. 38 (Seguridad y Evacuación PISE): Durante un sismo se mantiene resguardo i
             </div>
 
             <div class="field" style="margin-bottom:0.55rem;">
+              <label>📋 Encabezado / Contexto de la pregunta (sitúa el tema o caso sin revelar la respuesta)</label>
+              <textarea class="textarea" rows="2" placeholder="Ej. En el marco de las normas de jornada y asistencia del reglamento..." oninput="studioDraft.questions[${idx}].context=this.value">${escapeHtml(q.context || '')}</textarea>
+            </div>
+
+            <div class="field" style="margin-bottom:0.55rem;">
               <label>Enunciado de la pregunta</label>
               <textarea class="textarea" rows="2" oninput="studioDraft.questions[${idx}].prompt=this.value">${escapeHtml(q.prompt || '')}</textarea>
             </div>
@@ -3821,6 +3884,7 @@ Art. 38 (Seguridad y Evacuación PISE): Durante un sismo se mantiene resguardo i
         format: fmt,
         category: 'Literal',
         points: 100,
+        context: 'Contexto normativo o situación breve (sin incluir pistas que regalen la respuesta).',
         prompt: 'Escribe aquí el enunciado de la nueva pregunta...',
         fbPos: '¡Correcto! Bien aplicado el reglamento.',
         fbNeg: 'Revisa el artículo correspondiente e inténtalo de nuevo.',
