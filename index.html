@@ -617,13 +617,23 @@
       <button class="btn btn-sm btn-warning" id="btn-mod-lock" onclick="toggleModerator()">🔐 Moderador</button>
       <span id="mod-tools" class="hidden" style="display:inline-flex; gap:0.4rem; flex-wrap:wrap;">
         <button class="btn btn-sm btn-primary" onclick="openPodiumModal()">🏆 Podio</button>
-        <button class="btn btn-sm" onclick="openCreatorStudio()">✨ Estudio Creador IA</button>
+        <button class="btn btn-sm btn-primary" onclick="openCreatorStudio()">🛠️ Creador / Editor</button>
         <button class="btn btn-sm" onclick="openCloudModal()">☁️ Sala / Nube</button>
       </span>
     </div>
   </header>
 
   <main class="container">
+
+    <!-- Mode Navigation Bar (Visible ONLY when Moderator mode is unlocked) -->
+    <div id="mode-switcher-bar" class="no-print hidden" style="display:flex; gap:0.6rem; flex-wrap:wrap; margin-bottom:1rem;">
+      <button id="tab-mode-play" class="btn btn-primary" style="flex:1; min-width:220px;" onclick="showScreen(app.team ? 'hub' : 'register')">
+        🎓 Vista Participante (Capacitación)
+      </button>
+      <button id="tab-mode-studio" class="btn" style="flex:1; min-width:220px;" onclick="openCreatorStudio()">
+        🛠️ Estudio Creador (Subir PDF/Word · Generar · Revisar y Editar)
+      </button>
+    </div>
 
     <!-- ==================== SCREEN 1: TEAM REGISTRATION ==================== -->
     <section id="screen-register" class="grid-2">
@@ -737,7 +747,7 @@
               Preguntas con retroalimentación positiva/negativa, ensayo y error, puntuación y bonificación (+150 pts al aprobar ≥80%).
             </p>
           </div>
-          <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+          <div id="hub-creator-controls" class="hidden" style="display:flex; gap:0.5rem; flex-wrap:wrap;">
             <input id="quick-doc-input" type="file" accept=".txt,.md,.pdf,.docx,.pptx" class="hidden" onchange="handleQuickDocUpload(event)" />
             <button class="btn btn-sm btn-primary" onclick="openCreatorStudio()">🛠️ Estudio Creador y Editor</button>
             <button class="btn btn-sm btn-warning" onclick="document.getElementById('quick-doc-input').click()">📄 Subir Reglamento (PDF/Word/PPT/TXT)</button>
@@ -1754,13 +1764,20 @@
     }
 
     function showScreen(name) {
-      if (name !== 'register' && !app.team) {
+      if (name !== 'register' && name !== 'studio' && !app.team) {
         name = 'register';
       }
       app.screen = name;
       ['register', 'hub', 'case', 'trivia', 'studio'].forEach(s => {
         document.getElementById(`screen-${s}`).classList.toggle('hidden', s !== name);
       });
+      const tabPlay = document.getElementById('tab-mode-play');
+      const tabStudio = document.getElementById('tab-mode-studio');
+      if (tabPlay && tabStudio) {
+        const inStudio = name === 'studio';
+        tabPlay.className = inStudio ? 'btn' : 'btn btn-primary';
+        tabStudio.className = inStudio ? 'btn btn-primary' : 'btn';
+      }
       if (name === 'hub') renderHub();
       updateHudTeam();
     }
@@ -2665,22 +2682,34 @@
     /* =========================================================================
        12. PANEL MODERADOR (PIN 2026): PODIO 3D + SALA/NUBE + GENERADOR IA
        ========================================================================= */
+    function syncModeratorVisibility() {
+      const show = app.modUnlocked;
+      document.getElementById('mod-tools').classList.toggle('hidden', !show);
+      const bar = document.getElementById('mode-switcher-bar');
+      if (bar) bar.classList.toggle('hidden', !show);
+      const hubCtrl = document.getElementById('hub-creator-controls');
+      if (hubCtrl) hubCtrl.classList.toggle('hidden', !show);
+      document.getElementById('btn-mod-lock').textContent = show ? '🔓 Salir Mod' : '🔐 Moderador';
+    }
+
     function toggleModerator() {
       if (app.modUnlocked) {
         app.modUnlocked = false;
-        document.getElementById('mod-tools').classList.add('hidden');
-        document.getElementById('btn-mod-lock').textContent = '🔐 Moderador';
+        syncModeratorVisibility();
+        if (app.screen === 'studio') {
+          showScreen(app.team ? 'hub' : 'register');
+        }
         return;
       }
       openModal(`
         <div class="modal-header">
-          <h3 style="margin:0;">🔐 Acceso Moderador</h3>
+          <h3 style="margin:0;">🔐 Acceso Moderador / Creador</h3>
           <button class="btn btn-sm" onclick="closeModal()">✕</button>
         </div>
-        <p class="muted" style="margin-top:0; font-size:0.84rem;">Ingresa el PIN de moderador (por defecto: <strong>${app.modPin}</strong>) para habilitar el Podio 3D, Generador IA y Sala en la Nube.</p>
+        <p class="muted" style="margin-top:0; font-size:0.84rem;">Ingresa el PIN autorizado para habilitar el <strong>Estudio Creador</strong>, el <strong>Podio 3D</strong> y la configuración de <strong>Sala / Nube</strong>.</p>
         <div class="field">
-          <label for="pin-input">PIN</label>
-          <input id="pin-input" type="password" class="input" placeholder="2026" onkeydown="if(event.key==='Enter') verifyPin()" />
+          <label for="pin-input">PIN de Moderador</label>
+          <input id="pin-input" type="password" class="input" placeholder="••••" onkeydown="if(event.key==='Enter') verifyPin()" />
         </div>
         <button class="btn btn-primary" onclick="verifyPin()">Desbloquear Herramientas</button>
       `);
@@ -2691,8 +2720,7 @@
       const val = document.getElementById('pin-input').value.trim();
       if (val === app.modPin) {
         app.modUnlocked = true;
-        document.getElementById('mod-tools').classList.remove('hidden');
-        document.getElementById('btn-mod-lock').textContent = '🔓 Salir Mod';
+        syncModeratorVisibility();
         closeModal();
         playTone('ok');
       } else {
@@ -3099,7 +3127,7 @@
           <li><strong>Registra tu equipo:</strong> elige un emblema o sube una selfie, indica los integrantes y el código de sala.</li>
           <li><strong>Elige tu modo:</strong> resuelve los <strong>Casos del Mapa en 4 pasos</strong> (400 pts c/u) o entrena con las <strong>Trivias RICE / RIHOS</strong> (o sube tu propio documento).</li>
           <li><strong>Aprende por ensayo y error:</strong> cada respuesta entrega retroalimentación inmediata y cita normativa.</li>
-          <li><strong>Envía al Podio:</strong> presiona <em>🚀 Enviar al Podio</em> para aparecer en la pantalla 3D del moderador (PIN por defecto: <code>2026</code>).</li>
+          <li><strong>Envía al Podio:</strong> presiona <em>🚀 Enviar al Podio</em> para aparecer en la pantalla 3D del moderador.</li>
         </ol>
         <button class="btn btn-primary" onclick="closeModal()">¡Entendido, a jugar!</button>
       `);
@@ -3176,6 +3204,10 @@ Art. 38 (Seguridad y Evacuación PISE): Durante un sismo se mantiene resguardo i
     };
 
     function openCreatorStudio() {
+      if (!app.modUnlocked) {
+        toggleModerator();
+        return;
+      }
       showScreen('studio');
       if (!document.getElementById('st-doc-text').value.trim()) {
         loadSampleExtract('rice');
@@ -3828,7 +3860,20 @@ Art. 38 (Seguridad y Evacuación PISE): Durante un sismo se mantiene resguardo i
       const deckCopy = JSON.parse(JSON.stringify(studioDraft));
       app.triviaDecks = app.triviaDecks.filter(d => d.id !== deckCopy.id);
       app.triviaDecks.unshift(deckCopy);
+      if (!app.team) {
+        app.team = {
+          name: 'Vista Previa (Creador)',
+          members: 'Relator / Creador',
+          role: 'Equipo Directivo / Convivencia',
+          avatar: '🛡️',
+          score: 0,
+          solvedIds: [],
+          triviaIds: [],
+          streak: 0
+        };
+      }
       saveStorage();
+      updateHudTeam();
       playTone('fanfare');
       if (launchNow) {
         startTriviaDeck(deckCopy.id);
