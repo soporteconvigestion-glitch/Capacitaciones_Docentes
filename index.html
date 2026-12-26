@@ -1452,7 +1452,7 @@
       audioEnabled: true,
       modUnlocked: false,
       modPin: '2026',
-      apiUrl: '',
+      apiUrl: 'https://script.google.com/macros/s/AKfycbyby-Qu3ITB1g4WWudARJ8N9X1Yo84_sZBtdC7tsTnAFIB3mklCQVxvPMnMYtKnTRM/exec',
       room: 'NSM2026',
       team: null, // { name, members, role, avatar, score, solvedIds: [], triviaIds: [], streak }
       cases: JSON.parse(JSON.stringify(DEFAULT_CASES)),
@@ -1492,9 +1492,9 @@
       const params = new URLSearchParams(window.location.search);
       const saved = loadStorage();
       if (saved) {
-        app.apiUrl = saved.apiUrl || '';
-        app.room = saved.room || 'NSM2026';
-        app.modPin = saved.modPin || '2026';
+        app.apiUrl = saved.apiUrl || app.apiUrl;
+        app.room = saved.room || app.room;
+        app.modPin = saved.modPin || app.modPin;
         if (saved.customCases && saved.customCases.length) {
           app.cases = [...DEFAULT_CASES, ...saved.customCases];
         }
